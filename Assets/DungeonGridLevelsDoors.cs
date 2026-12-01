@@ -26,6 +26,12 @@ public enum TileType
     Dragon = 61,
     NPCCristal = 62, // Tile especial para o NPC com cristal
 
+    M1 = 71, // Monstro 1
+    M2 = 72, // Monstro 2
+    M3 = 73, // Monstro 3
+    M4 = 74, // Monstro 4
+    NPCINFO = 80, // Tile especial para o NPC com informações
+
     EndGame = 99, // Tile especial para indicar o fim do jogo
 
     WallButton = 11
@@ -41,6 +47,10 @@ public class DungeonGridLevelsDoors : MonoBehaviour
     public GameObject stairsUpPrefab;
     public GameObject stairsDownPrefab;
     public GameObject trapPrefab;
+
+    public GameObject wallPrefabSecret;
+    public GameObject floorPrefabSecret;
+    public GameObject ceilingPrefabSecret;
 
     public GameObject wallButtonPrefab;
 
@@ -64,9 +74,14 @@ public class DungeonGridLevelsDoors : MonoBehaviour
     public GameObject npc2Chest; // Prefab do NPC que aparece junto ao baú
     public GameObject npcQuestionPrefab; // Prefab do NPC com pergunta
     public GameObject npcCristalPrefab; // Prefab do NPC com cristal
+    public GameObject npcInfoPrefab; // Prefab do NPC com informações
 
     [Header("Prefabs de Inimigos")]
     public GameObject DragonPrefab;
+    public GameObject M1Prefab;
+    public GameObject M2Prefab;
+    public GameObject M3Prefab;
+    public GameObject M4Prefab;
 
     [Header("Configurações")]
     public float tileSize = 2.0f;
@@ -83,6 +98,126 @@ public class DungeonGridLevelsDoors : MonoBehaviour
 
     // Mapeia coordenadas (X, Z) para o objeto interativo correspondente
     private Dictionary<Vector2Int, GameObject> gridObjects = new Dictionary<Vector2Int, GameObject>();
+
+    // Portas escondidas já abertas (x = coluna, y = linha, z = andar). O tile continua
+    // DoorHidden no mapa; só o estado "aberta" é guardado aqui, para ser reaplicado
+    // quando o andar for recriado.
+    private HashSet<Vector3Int> openedHiddenDoors = new HashSet<Vector3Int>();
+
+    public void MarkHiddenDoorOpened(int gridX, int gridZ)
+    {
+        openedHiddenDoors.Add(new Vector3Int(gridX, gridZ, currentFloorIndex));
+    }
+
+    public bool IsHiddenDoorOpened(int gridX, int gridZ)
+    {
+        return openedHiddenDoors.Contains(new Vector3Int(gridX, gridZ, currentFloorIndex));
+    }
+
+    // ------------------------------------------------------------------ escuridão (M2)
+
+    [Header("Escuridão ao encontrar M2")]
+    [Tooltip("Cor aplicada às paredes, chão e teto secretos quando o jogador encontra o M2.")]
+    public Color secretWallDarkColor = new Color(0.06f, 0.06f, 0.08f, 1f);
+    [Tooltip("Tempo (s) da transição para o escuro.")]
+    [Min(0f)] public float secretWallDarkenSeconds = 1.5f;
+    [Tooltip("Também escurece a luz ambiente da cena e a neblina no andar escurecido.")]
+    public bool darkenAmbientLight = true;
+    [Tooltip("Multiplicador da luz ambiente/reflexos no escuro (0 = preto, 1 = sem mudança).")]
+    [Range(0f, 1f)] public float darkAmbientFactor = 0.1f;
+
+    // Valores originais da iluminação da cena (lidos uma vez, restaurados nos outros andares)
+    private bool ambientCaptured;
+    private Color origAmbientLight, origAmbientSky, origAmbientEquator, origAmbientGround, origFogColor;
+    private float origAmbientIntensity, origReflectionIntensity;
+
+    private void CaptureAmbient()
+    {
+        if (ambientCaptured) return;
+        ambientCaptured = true;
+        origAmbientLight = RenderSettings.ambientLight;
+        origAmbientSky = RenderSettings.ambientSkyColor;
+        origAmbientEquator = RenderSettings.ambientEquatorColor;
+        origAmbientGround = RenderSettings.ambientGroundColor;
+        origAmbientIntensity = RenderSettings.ambientIntensity;
+        origReflectionIntensity = RenderSettings.reflectionIntensity;
+        origFogColor = RenderSettings.fogColor;
+    }
+
+    /// <summary>0 = iluminação original, 1 = totalmente escurecida.</summary>
+    private void ApplyAmbient(float amount)
+    {
+        if (!darkenAmbientLight) return;
+        CaptureAmbient();
+        float k = Mathf.Lerp(1f, darkAmbientFactor, amount);
+        RenderSettings.ambientLight = origAmbientLight * k;          // modo Color
+        RenderSettings.ambientSkyColor = origAmbientSky * k;         // modo Gradient
+        RenderSettings.ambientEquatorColor = origAmbientEquator * k;
+        RenderSettings.ambientGroundColor = origAmbientGround * k;
+        RenderSettings.ambientIntensity = origAmbientIntensity * k;  // modo Skybox
+        RenderSettings.reflectionIntensity = origReflectionIntensity * k;
+        RenderSettings.fogColor = Color.Lerp(origFogColor, Color.black, amount);
+    }
+
+    private void OnDestroy()
+    {
+        // Não deixa a cena escura no Editor ao sair do Play/trocar de cena
+        if (ambientCaptured) ApplyAmbient(0f);
+    }
+
+    private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+    private static readonly int ColorId = Shader.PropertyToID("_Color");
+    private readonly List<Renderer> secretWallRenderers = new List<Renderer>();
+    private readonly HashSet<int> darkenedFloors = new HashSet<int>();
+    private Coroutine darkenRoutine;
+
+    private void RegisterSecretWall(GameObject wall)
+    {
+        if (wall == null) return;
+        Renderer[] renderers = wall.GetComponentsInChildren<Renderer>();
+        secretWallRenderers.AddRange(renderers);
+
+        // Andar já escurecido antes: a parede recriada já nasce escura
+        if (darkenedFloors.Contains(currentFloorIndex))
+            foreach (Renderer r in renderers) SetRendererColor(r, secretWallDarkColor);
+    }
+
+    /// <summary>Escurece as paredes secretas do andar atual (uma vez por andar).</summary>
+    public void DarkenSecretWalls()
+    {
+        if (!darkenedFloors.Add(currentFloorIndex))
+            return; // já está escuro
+
+        if (darkenRoutine != null) StopCoroutine(darkenRoutine);
+        darkenRoutine = StartCoroutine(DarkenSecretWallsRoutine());
+    }
+
+    private System.Collections.IEnumerator DarkenSecretWallsRoutine()
+    {
+        float t = 0f;
+        while (t < secretWallDarkenSeconds)
+        {
+            t += Time.deltaTime;
+            float p = t / secretWallDarkenSeconds;
+            Color c = Color.Lerp(Color.white, secretWallDarkColor, p);
+            foreach (Renderer r in secretWallRenderers) SetRendererColor(r, c);
+            ApplyAmbient(p);
+            yield return null;
+        }
+        foreach (Renderer r in secretWallRenderers) SetRendererColor(r, secretWallDarkColor);
+        ApplyAmbient(1f);
+        darkenRoutine = null;
+    }
+
+    private static void SetRendererColor(Renderer r, Color color)
+    {
+        if (r == null) return;
+        var block = new MaterialPropertyBlock();
+        r.GetPropertyBlock(block);
+        block.SetColor(BaseColorId, color); // URP Lit
+        block.SetColor(ColorId, color);     // shaders Built-in / legados
+        r.SetPropertyBlock(block);
+    }
 
     public void RegisterObject(int x, int z, GameObject obj)
     {
@@ -150,7 +285,34 @@ public class DungeonGridLevelsDoors : MonoBehaviour
                     //cristalSound.PlayScheduled(AudioSettings.dspTime + 0.1); // Toca o som do NPC com cristal
 
                 }
-            }else continue;
+            }else 
+            if (GetTileType(x, z) == TileType.M1 || GetTileType(x, z) == TileType.M2 || GetTileType(x, z) == TileType.M3 || GetTileType(x, z) == TileType.M4 || GetTileType(x, z) == TileType.NPCINFO)
+            {
+                Debug.Log($"Monster! {gridX}, {gridZ} -> {x}, {z}");
+
+                // Encontrar o M2 apaga a luz das paredes secretas
+                if (GetTileType(x, z) == TileType.M2)
+                    DarkenSecretWalls();
+
+                GameObject npcMonster = GetObjectAt(x, z);
+                NPCInteractable monsterNpc = npcMonster != null ? npcMonster.GetComponent<NPCInteractable>() : null;
+                AudioSource monsterSound = monsterNpc != null ? monsterNpc.prefabSound : null;
+                // Só toca se o NPC ainda está no mapa e o som ainda não está tocando
+                // (o som é em loop e esta verificação roda a cada passo ao lado do NPC)
+                if (monsterNpc != null && npcMonster.activeInHierarchy && monsterSound != null && !monsterSound.isPlaying)
+                {
+                    CountdownTimer countdownTimer = FindAnyObjectByType<CountdownTimer>();
+                    if (countdownTimer != null)
+                    {
+                        countdownTimer.StopSeamlessSound();
+                        countdownTimer.SetLoopSource(monsterSound);
+                        countdownTimer.SetIntroSource(null);
+                        countdownTimer.StartSeamlessSound();
+                    }
+                    //monsterSound.PlayScheduled(AudioSettings.dspTime + 0.1); // Toca o som do NPC com monster
+                }
+            }
+            else continue;
         }
     }
 
@@ -206,9 +368,9 @@ public class DungeonGridLevelsDoors : MonoBehaviour
             { Wall, Floor,      Wall,       Floor,          Wall,       Floor,          Wall,      Wall },
             { Wall, Floor,      Wall,       DoorNormal,     Wall,       DoorNormal,     Wall,      Wall },
             { Wall, Floor,      Floor,      Floor,          Floor,      Floor,          StairsDown,  Wall },
-            { Wall, Wall,       Wall,       DoorNormal,           Wall,       DoorNormal,     Wall,      Wall },
-            { Wall, Wall,       Wall,       Wall,           Wall,       Floor,          Wall,      Wall },
-            { Wall, Wall,       Wall,       Wall,           Wall,       Floor,          Wall,      Wall },
+            { Wall, Wall,       Wall,       DoorNormal,     Wall,       DoorNormal,     Wall,      Wall },
+            { Wall, Wall,       Wall,       Floor,          Wall,       Floor,          Wall,      Wall },
+            { Wall, Wall,       Wall,       Floor,          Wall,       Floor,          Wall,      Wall },
             { Wall, Wall,       Wall,       NPC3,           Wall,       NPC,            Wall,      Wall },
             { Wall, Wall,       Wall,       Wall,           Wall,       Wall,           Wall,      Wall }
 
@@ -219,14 +381,14 @@ public class DungeonGridLevelsDoors : MonoBehaviour
         TileType[,] floor3 = new TileType[,]
         {
             { Wall, StairsUp,   Wall,       Wall,           Wall,       Wall,           Wall,       Wall,  Wall  },
-            { Wall, Floor,      Wall,       Dragon,         Floor,      Floor,          Floor,       Floor, Wall },
+            { Wall, Floor,      Wall,       Dragon,         Floor,      Floor,          Floor,      Floor, Wall },
             { Wall, Floor,      Wall,       Wall,           Wall,       Wall,           Wall,       Floor, Wall  },
             { Wall, Floor,      Wall,       Wall,           Wall,       Wall,           Wall,       Floor, Wall  },
             { Wall, Floor,      Wall,       Wall,           NPCCristal, Floor,    DoorNormal,       Floor, Wall  },
             { Wall, Floor,      Wall,       Wall,           Wall,       Wall,           Wall,       Floor, Wall  },
             { Wall, Floor,      Wall,       Wall,           Wall,       Wall,           Wall,       Floor, Wall  },
-            { Wall, Floor,      Wall,       Wall,           Wall,       Wall,           Wall,       Floor, Wall  },
-            { Wall, Floor,      Wall,       Wall,           Wall,       Wall,           Wall,       Floor, Wall  },
+            { Wall, Floor,      Wall,       Wall,           Wall,       StairsDown,     Wall,       Floor, Wall  },
+            { Wall, Floor,      Wall,       Wall,           Wall,       DoorHidden,     Wall,       Floor, Wall  },
             { Wall, Floor,      Floor,      Floor,          DoorKey,    Floor,          Floor,      Floor, Wall  },
             { Wall, Wall,       Wall,       Wall,           Wall,       Wall,           Wall,       Wall,  Wall  }
 
@@ -234,13 +396,39 @@ public class DungeonGridLevelsDoors : MonoBehaviour
 
         floors.Add(floor3);
 
+        // Andar 4: level secreto
+        TileType[,] floor4 = new TileType[,]
+        {
+
+            { Wall, StairsUp,   Wall,       Wall,           Wall,       Wall,           Wall,       Wall,  Wall  },
+            { Wall, Floor,      Floor,      Floor,          Floor,      Floor,          Floor,      Floor, Wall },
+            { Wall, NPCINFO,    Wall,       Wall,           Wall,       Wall,           Wall,       Floor, Wall  },
+            { Wall, Floor,      Wall,       Wall,           Wall,       Wall,           Wall,       Floor, Wall  },
+            { Wall, Floor,      DoorMagic,  Floor,          M1,         Wall,           M4,         Floor, Wall  },
+            { Wall, Floor,      Wall,       Wall,           Wall,       Wall,           Wall,       Floor, Wall  },
+            { Wall, Floor,      DoorMagic,  Floor,          M2,         Wall,           M3,         Floor, Wall  },
+            { Wall, Floor,      Wall ,      Wall ,          Wall,       Wall ,          Wall ,      Floor ,Wall  },
+            { Wall ,Floor,      Wall ,      Wall ,          Wall,       Wall ,          Wall ,      Floor ,Wall  },
+            { Wall ,Floor,      Floor ,     Floor ,         Floor,      Floor ,         Floor ,     Floor ,Wall  },
+            { Wall ,Wall,       Wall  ,     Wall    ,       Wall,       Wall    ,       Wall    ,   Wall  ,Wall }
+
+        };
+
+        floors.Add(floor4);
 
     }
-
     public void GenerateCurrentFloor()
     {
         // Limpa os objetos do andar anterior
         gridObjects.Clear();
+        secretWallRenderers.Clear();
+        if (darkenRoutine != null) { StopCoroutine(darkenRoutine); darkenRoutine = null; }
+        // Andar secreto (índice 5): registra para a tela de fim de jogo
+        if (currentFloorIndex == 5)
+            CountdownTimer.RegisterSecretFloorFound();
+
+        // Luz ambiente: escura só nos andares já escurecidos
+        ApplyAmbient(darkenedFloors.Contains(currentFloorIndex) ? 1f : 0f);
         foreach (Transform child in transform)
         {
             Destroy(child.gameObject);
@@ -260,10 +448,18 @@ public class DungeonGridLevelsDoors : MonoBehaviour
                 // Instancia o chão se não for um buraco/poço
                 if (tile != TileType.Pit && floorPrefab != null)
                 {
+                    if(currentFloorIndex == 5)
+                    {
+                        RegisterSecretWall(Instantiate(floorPrefabSecret, position, Quaternion.identity, transform));
+                        if (ceilingPrefabSecret != null)
+                            RegisterSecretWall(Instantiate(ceilingPrefabSecret, position + Vector3.up * tileSize, Quaternion.Euler(180, 0, 0), transform));
+                    }else
+                    {
                     Instantiate(floorPrefab, position, Quaternion.identity, transform);
                     
                     if (ceilingPrefab != null)
                         Instantiate(ceilingPrefab, position + Vector3.up * tileSize, Quaternion.Euler(180, 0, 0), transform);
+                    }
                 }
 
                 if (tile == TileType.NPC && npc1Prefab != null )
@@ -305,12 +501,17 @@ public class DungeonGridLevelsDoors : MonoBehaviour
                     GameObject InstanceChest = SpawnDynamicPrefab(chestPrefab, x, z, npcYoffset, npcRotation);
                     InstanceNPC.GetComponent<NPCInteractable>().SetChestChild(InstanceChest); // Associa o prefab do baú ao NPC
                     ConfigureSpawnedNPC(InstanceNPC, x, z);
-                }else if (tile == TileType.NPCQuestion)
+                }else if (tile == TileType.NPCQuestion || tile == TileType.NPCINFO)
                 {
                     //position = position + Vector3.up * 0.5f; // Ajuste a altura conforme necessário
                     Quaternion npcRotation = CalculateDoorRotation(map, x, z);
-                    GameObject npc = SpawnDynamicPrefab(npcQuestionPrefab, x, z, 0.5f, npcRotation);
-                    ConfigureSpawnedNPC(npc, x, z);
+                    GameObject npc = npcQuestionPrefab;                    
+                    if (tile == TileType.NPCINFO)
+                    {
+                        npc = npcInfoPrefab;
+                    }
+                    GameObject npcInstance = SpawnDynamicPrefab(npc, x, z, 0.5f, npcRotation);
+                    ConfigureSpawnedNPC(npcInstance, x, z);
                 }else if (tile == TileType.Dragon && DragonPrefab != null)
                 {
                     //position = position + Vector3.up * 0.5f; // Ajuste a altura conforme necessário
@@ -327,7 +528,7 @@ public class DungeonGridLevelsDoors : MonoBehaviour
                     GameObject cristal = npc.GetComponent<NPCInteractable>().GetChestChild(); // Obtém a referência ao baú do NPC
                     GameObject InstanceChest = SpawnDynamicPrefab(cristal, x, z, npcYoffset, npcRotation);
                     npc.GetComponent<NPCInteractable>().SetChestChild(InstanceChest); // Associa o prefab do baú ao NPC
-                    RegisterObject(x, z, npc); // necessário para ActivateDragonAdjacentTo achar o NPC e tocar o som
+                    //RegisterObject(x, z, npc); // necessário para ActivateDragonAdjacentTo achar o NPC e tocar o som
                     ConfigureSpawnedNPC(npc, x, z);
                 }else if (tile == TileType.NPC5 && npc5Prefab != null)
                 {
@@ -335,6 +536,34 @@ public class DungeonGridLevelsDoors : MonoBehaviour
                     Quaternion npcRotation = CalculateDoorRotation(map, x, z);
                     //Instantiate(npc1Prefab, position, npcRotation, transform);
                     GameObject npc = SpawnDynamicPrefab(npc5Prefab, x, z, npcYoffset, npcRotation);
+                    ConfigureSpawnedNPC(npc, x, z);
+                }else if (tile == TileType.M1 && M1Prefab != null)
+                {
+                    //position = position + Vector3.up * 1.3f;
+                    Quaternion npcRotation = CalculateDoorRotation(map, x, z);
+                    
+                    GameObject npc = SpawnDynamicPrefab(M1Prefab, x, z, npcYoffset, npcRotation);
+                    ConfigureSpawnedNPC(npc, x, z);
+                }else if (tile == TileType.M2 && M2Prefab != null)
+                {
+                    //position = position + Vector3.up * 1.3f;
+                    Quaternion npcRotation = CalculateDoorRotation(map, x, z);
+                    
+                    GameObject npc = SpawnDynamicPrefab(M2Prefab, x, z, npcYoffset, npcRotation);
+                    ConfigureSpawnedNPC(npc, x, z);
+                }else if (tile == TileType.M3 && M3Prefab != null)
+                {
+                    //position = position + Vector3.up * 1.3f;
+                    Quaternion npcRotation = CalculateDoorRotation(map, x, z);
+                    
+                    GameObject npc = SpawnDynamicPrefab(M3Prefab, x, z, npcYoffset, npcRotation);
+                    ConfigureSpawnedNPC(npc, x, z);
+                }else if (tile == TileType.M4 && M4Prefab != null)
+                {
+                    //position = position + Vector3.up * 1.3f;
+                    Quaternion npcRotation = CalculateDoorRotation(map, x, z);
+                    
+                    GameObject npc = SpawnDynamicPrefab(M4Prefab, x, z, npcYoffset, npcRotation);
                     ConfigureSpawnedNPC(npc, x, z);
                 }
 
@@ -361,8 +590,12 @@ public class DungeonGridLevelsDoors : MonoBehaviour
                             spawnedDoor.AddComponent<HiddenDoorGlow>();
 
                         // Se a porta já estava aberta na matriz, força a execução do Open() no instante em que nasce
-                        if (tile == TileType.DoorOpen)
+                        if (tile == TileType.DoorOpen ||
+                            (tile == TileType.DoorHidden && IsHiddenDoorOpened(x, z)))
                         {
+                            HiddenDoorGlow glow = spawnedDoor.GetComponent<HiddenDoorGlow>();
+                            if (glow != null) glow.MarkUsed();
+
                             DoorInteractable doorScript = spawnedDoor.GetComponent<DoorInteractable>();
                             if (doorScript != null)
                             {
@@ -384,7 +617,10 @@ public class DungeonGridLevelsDoors : MonoBehaviour
                 }
                 else if (tile == TileType.Wall && wallPrefab != null)
                 {
-                    Instantiate(wallPrefab, objectPos, Quaternion.identity, transform);
+                    if(currentFloorIndex == 5)
+                        RegisterSecretWall(Instantiate(wallPrefabSecret, objectPos, Quaternion.identity, transform));
+                    else
+                        Instantiate(wallPrefab, objectPos, Quaternion.identity, transform);
                 }else if (tile == TileType.WallButton)
                 {
                     // Instancia o botão na parede
@@ -518,6 +754,10 @@ public class DungeonGridLevelsDoors : MonoBehaviour
 
     private void ConfigureSpawnedNPC(GameObject instance, int gridX, int gridZ)
     {
+        // Registra a posição para ActivateDragonAdjacentTo achar o NPC (ex.: tocar o som de M1–M4/NPCINFO)
+        if (instance != null)
+            RegisterObject(gridX, gridZ, instance);
+
         NPCInteractable npc = instance.GetComponent<NPCInteractable>();
         if (npc == null)
         {
@@ -533,6 +773,10 @@ public class DungeonGridLevelsDoors : MonoBehaviour
         TileType type = GetTileType(gridX, gridZ);
 
         if (type == TileType.StairsUp || type == TileType.StairsDown)
+            return true;
+
+        // Porta escondida já aberta: passável, mesmo mantendo o tile DoorHidden
+        if (type == TileType.DoorHidden && IsHiddenDoorOpened(gridX, gridZ))
             return true;
         
         // Bloqueia movimento se for parede, buraco ou qualquer porta fechada

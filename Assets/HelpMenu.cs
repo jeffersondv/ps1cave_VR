@@ -43,6 +43,7 @@ public class HelpMenu : MonoBehaviour
     float previousTimeScale = 1f;
     bool legacyMenuWasPressed;
     bool legacyCloseWasPressed;
+    SettingsMenu settings;
 
     void Awake()
     {
@@ -64,6 +65,10 @@ public class HelpMenu : MonoBehaviour
 
         if (closeButton != null)
             closeButton.onClick.AddListener(Close);
+
+        // Tela de Configurações (botão "Configurações" no menu)
+        settings = GetComponent<SettingsMenu>();
+        if (settings == null) settings = gameObject.AddComponent<SettingsMenu>();
 
         if (content != null) content.SetActive(false);
     }
@@ -106,7 +111,7 @@ public class HelpMenu : MonoBehaviour
         }
 
         Keyboard kb = Keyboard.current;
-        if (kb != null && kb.hKey.wasPressedThisFrame) toggle = true;
+        if (kb != null && kb.hKey.wasPressedThisFrame && !HallOfFamePanel.IsTyping) toggle = true;
 
         if (toggle)
         {
@@ -136,6 +141,7 @@ public class HelpMenu : MonoBehaviour
     public void Open()
     {
         PlaceInFrontOfHead();
+        if (settings != null) settings.Hide();
         if (content != null) content.SetActive(true);
         if (!open && pauseGame)
         {
@@ -147,6 +153,7 @@ public class HelpMenu : MonoBehaviour
 
     public void Close()
     {
+        if (settings != null) settings.Hide();
         if (content != null) content.SetActive(false);
         if (open && pauseGame) Time.timeScale = previousTimeScale;
         open = false;

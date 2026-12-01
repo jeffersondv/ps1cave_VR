@@ -15,7 +15,7 @@ public class HiddenDoorGlow : MonoBehaviour
     [ColorUsage(false, true)] public Color glowColor = new Color(1f, 0.78f, 0.25f) * 2.2f;
     public float pulseSpeed = 3f;
     public float lightRange = 2.6f;
-    public float maxLightIntensity = 3.5f;
+    public float maxLightIntensity = 2.5f;
 
     static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
     static readonly int ColorId = Shader.PropertyToID("_Color");

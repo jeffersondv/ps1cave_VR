@@ -92,10 +92,51 @@ public class OllamaManager : MonoBehaviour
         temperature = temp >= 0f ? temp : temperature
     };
 
+    public string ServerIp => serverIp;
+    public int Port => port;
+    public string ModelName => modelName;
+
     private void Start()
     {
         if (aquecerAoIniciar)
             _ = WarmUpAsync();
+    }
+
+    /// <summary>Troca o servidor (menu de Configurações). Já aquece o modelo no novo endereço.</summary>
+    public void SetServer(string ip, int newPort)
+    {
+        if (string.IsNullOrWhiteSpace(ip)) return;
+        ip = ip.Trim();
+        if (newPort <= 0) newPort = 11434;
+        if (ip == serverIp && newPort == port) return;
+
+        serverIp = ip;
+        port = newPort;
+        if (aquecerAoIniciar && isActiveAndEnabled && Application.isPlaying)
+            _ = WarmUpAsync();
+    }
+
+    /// <summary>
+    /// Testa se o Ollama responde em ip:porta (GET /api/tags) e se o modelo está instalado.
+    /// Retorna (ok, mensagem curta para mostrar ao jogador).
+    /// </summary>
+    public async Task<(bool ok, string message)> TestConnectionAsync(string ip, int testPort)
+    {
+        string url = $"http://{ip}:{testPort}/api/tags";
+        using (UnityWebRequest request = UnityWebRequest.Get(url))
+        {
+            request.timeout = 5;
+            var op = request.SendWebRequest();
+            while (!op.isDone) await Task.Yield();
+
+            if (request.result != UnityWebRequest.Result.Success)
+                return (false, $"Sem resposta de {ip}:{testPort} ({request.error})");
+
+            string body = request.downloadHandler.text ?? "";
+            if (body.Contains($"\"{modelName}\""))
+                return (true, $"Conectado! Modelo {modelName} disponível.");
+            return (true, $"Conectado, mas o modelo {modelName} não está instalado (ollama pull {modelName}).");
+        }
     }
 
     /// <summary>

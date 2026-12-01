@@ -81,7 +81,24 @@ public class NPCInteractable : MonoBehaviour
                     }
                     return; // Sai do método para não mostrar a dica normal
                 }
-            }else
+            }else if(objectName == "Succubus")
+            {
+                Debug.Log($"Succubus! {numeroDeInteracoes}");
+                if (this.numeroDeInteracoes >= 1)
+                {
+                    DialogueManager.Instance.ShowMessage(objectName, SpecialHint);
+                    
+                    CountdownTimer countdownTimer = FindObjectOfType<CountdownTimer>();
+                    if (countdownTimer != null)
+                    {
+                        countdownTimer.FinishCountdown();
+                        countdownTimer.ShowGameOver();
+                    }
+                    return; // Sai do método para não mostrar a dica normal
+                }
+            }
+            
+            else
             {
                 if (chestChild != null)
                 {
@@ -141,6 +158,46 @@ public class NPCInteractable : MonoBehaviour
 
         if (dungeonGrid != null)
             dungeonGrid.RemoveNPCFromMap(spawnedFloorIndex, spawnedGridX, spawnedGridZ);
+
+        if (isRemoving)
+            return;
+        isRemoving = true;
+
+        // Some da vista e deixa de ser interagível agora, mas o GameObject continua ativo
+        // para o DungeonNPC/Ollama terminar de responder; só depois é desativado.
+        HideVisuals();
+        StartCoroutine(DeactivateWhenDone());
+    }
+
+    private bool isRemoving;
+
+    [Tooltip("Tempo máximo (s) esperando a resposta do Ollama antes de desativar o NPC removido.")]
+    public float maxWaitBeforeDeactivate = 60f;
+
+    private void HideVisuals()
+    {
+        foreach (Renderer r in GetComponentsInChildren<Renderer>())
+            r.enabled = false;
+        foreach (Canvas c in GetComponentsInChildren<Canvas>())
+            c.enabled = false;
+        foreach (Collider col in GetComponentsInChildren<Collider>())
+            col.enabled = false;
+    }
+
+    private System.Collections.IEnumerator DeactivateWhenDone()
+    {
+        DungeonNPC dungeonNpc = GetComponent<DungeonNPC>();
+
+        // Espera um frame: a conversa com o Ollama é iniciada logo após Interact()
+        yield return null;
+
+        float elapsed = 0f;
+        while (elapsed < maxWaitBeforeDeactivate &&
+               ((dungeonNpc != null && dungeonNpc.IsThinking) || SpecialHelpOption.IsShowingFor(dungeonNpc)))
+        {
+            elapsed += Time.unscaledDeltaTime;
+            yield return null;
+        }
 
         gameObject.SetActive(false);
     }

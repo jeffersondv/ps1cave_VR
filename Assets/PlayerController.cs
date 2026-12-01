@@ -266,6 +266,11 @@ public class PlayerController : MonoBehaviour
 
                 npc.Interact();
 
+                // NPC com "Falar Ao Interagir": o Ollama responde já nesta conversa
+                bool isDragonNpc = npc.objectName == "Dragon" || npc.objectName == "Red Dragon";
+                if (npcd != null && npcd.FalarAoInteragir && !isDragonNpc && npcgameObject.activeInHierarchy)
+                    npcd.Converse(npc.objectName);
+
                 // NPCs com IA: a partir da N-ésima conversa aparece a opção "Ajuda especial"
                 // (círculo vermelho); só ao selecioná-la o Ollama é chamado.
                 // O dragão fica de fora: a interação com ele encerra o jogo.
@@ -279,7 +284,9 @@ public class PlayerController : MonoBehaviour
                 {
                     SetOllamaPromptFrom(hitCollider.gameObject);
                     CountdownTimer.RegisterNPCInteraction(npcd);
-                    if (DialogueManager.Instance != null)
+                    if (npcd.FalarAoInteragir)
+                        npcd.Converse(null);
+                    else if (DialogueManager.Instance != null)
                         DialogueManager.Instance.ShowMessage("???", "...");
 
                     if (npcd.RegisterInteraction())
@@ -303,10 +310,14 @@ public class PlayerController : MonoBehaviour
 
                     int doorGridX = Mathf.RoundToInt(checkPos.x / tileSize);
                     int doorGridZ = Mathf.RoundToInt(checkPos.z / tileSize);
-                    dungeonGrid.SetTileType(doorGridX, doorGridZ, TileType.DoorOpen);
+                    // Porta escondida mantém o tile DoorHidden; só registra que foi aberta
+                    if (dungeonGrid.GetTileType(doorGridX, doorGridZ) == TileType.DoorHidden)
+                        dungeonGrid.MarkHiddenDoorOpened(doorGridX, doorGridZ);
+                    else
+                        dungeonGrid.SetTileType(doorGridX, doorGridZ, TileType.DoorOpen);
                 }
             }
-        
+
     }
 
     void ListAllDirectChildren()
@@ -483,12 +494,16 @@ public class PlayerController : MonoBehaviour
         TileType targetTile = dungeonGrid.GetTileType(doorGridX, doorGridZ);
         Debug.Log($"[Move] Tentativa=({doorGridX},{doorGridZ}) Tile={targetTile} Posicao={transform.position}", this);
 
+        // Porta escondida já aberta: atravessa como uma porta aberta (o tile continua DoorHidden)
+        bool isOpenHiddenDoor = targetTile == TileType.DoorHidden &&
+                                dungeonGrid.IsHiddenDoorOpened(doorGridX, doorGridZ);
+
         // Inclui DoorOpen para permitir atravessar portas já abertas sem parar no meio
         if (targetTile == TileType.DoorNormal || targetTile == TileType.DoorKey ||
-            targetTile == TileType.DoorMagic || targetTile == TileType.DoorOpen )
+            targetTile == TileType.DoorMagic || targetTile == TileType.DoorOpen || isOpenHiddenDoor)
         {
             // Se a porta ainda está fechada, tenta abrir
-            if (targetTile != TileType.DoorOpen)
+            if (targetTile != TileType.DoorOpen && !isOpenHiddenDoor)
             {
                 DoorInteractable door = GetDoorAtPosition(doorPos);
                 if (door != null)

@@ -13,6 +13,16 @@ public class CountdownTimer : MonoBehaviour
 
     public static int DistinctInteractedNPCCount => interactedNPCs.Count;
 
+    /// <summary>Verdadeiro se o jogador chegou ao andar secreto nesta partida.</summary>
+    public static bool FoundSecretFloor { get; private set; }
+
+    public static void RegisterSecretFloorFound()
+    {
+        if (!FoundSecretFloor)
+            Debug.Log("[CountdownTimer] Passagem secreta encontrada!");
+        FoundSecretFloor = true;
+    }
+
     private static float remainingSeconds = CountdownDurationSeconds;
     private static bool hasFinished;
 
@@ -25,6 +35,7 @@ public class CountdownTimer : MonoBehaviour
         interactedNPCs.Clear();
         remainingSeconds = CountdownDurationSeconds;
         hasFinished = false;
+        FoundSecretFloor = false;
     }
 
     public static void RegisterNPCInteraction(Component npc)
@@ -35,6 +46,8 @@ public class CountdownTimer : MonoBehaviour
 
     [Header("Prefab ao terminar a contagem regressiva")]
     public AudioSource prefabGameOver;
+
+    public AudioSource prefabEndGame;
 
     [SerializeField] private SeamlessAudioSequencer seamlessAudioSequencer;
     [SerializeField] private PlayerController playerController;
@@ -169,6 +182,15 @@ public class CountdownTimer : MonoBehaviour
         {
             Debug.LogError("CountdownTimer: timerText ou font não foi atribuído.", this);
         }
+
+        if (prefabGameOver != null)
+        {
+            prefabGameOver.PlayScheduled(AudioSettings.dspTime + 0.1);
+        }
+        else
+        {
+            Debug.LogError("CountdownTimer: prefabGameOver não foi atribuído.", this);
+        }
     }
 
     public void FinishCountdown()
@@ -176,16 +198,7 @@ public class CountdownTimer : MonoBehaviour
         hasFinished = true;
 
             StopSeamlessSound();
-
-            if (prefabGameOver != null)
-            {
-                prefabGameOver.PlayScheduled(AudioSettings.dspTime + 0.1);
-            }
-            else
-            {
-                Debug.LogError("CountdownTimer: prefabGameOver não foi atribuído.", this);
-            }
-
+            
             if (playerController != null)
             {
                 playerController.DisableIdleHelpText();
@@ -247,16 +260,31 @@ public class CountdownTimer : MonoBehaviour
         {
             return;
         }
+        
+        if (prefabEndGame != null)
+        {
+            prefabEndGame.PlayScheduled(AudioSettings.dspTime + 0.1);
+        }
+        else
+        {
+            Debug.LogError("CountdownTimer: prefabEndGame não foi atribuído.", this);
+        }
 
         int elapsedSeconds = Mathf.FloorToInt(CountdownDurationSeconds - remainingSeconds);
         string elapsedTime = $"{elapsedSeconds / 60:00}:{elapsedSeconds % 60:00}";
         string completionMessage =
             $"Fim de Jogo, Parabéns!!\n\nTempo gasto: {elapsedTime}\nNPCs com quem interagiu: {DistinctInteractedNPCCount}";
+        if (FoundSecretFloor)
+            completionMessage += "\n\nVocê encontrou a passagem secreta!";
 
         remainingSeconds = 0f;
         UpdateDisplay();
         FinishCountdown();
-        ShowEndScreen(timerText.font, completionMessage, new Color(0f, 0.25f, 0.08f, 0.82f));
+
+        // Vitória: painel World Space com o Hall da Fama (nome + ranking + "Jogar de novo").
+        // A tela verde do HUD ficaria por cima do painel, então só é usada se o painel falhar.
+        if (HallOfFamePanel.Show(elapsedSeconds, DistinctInteractedNPCCount, restartButton) == null)
+            ShowEndScreen(timerText.font, completionMessage, new Color(0f, 0.25f, 0.08f, 0.82f));
     }
 
     public static void ResetForNewGame()
@@ -264,6 +292,7 @@ public class CountdownTimer : MonoBehaviour
         remainingSeconds = CountdownDurationSeconds;
         hasFinished = false;
         interactedNPCs.Clear();
+        FoundSecretFloor = false;
     }
 
 }

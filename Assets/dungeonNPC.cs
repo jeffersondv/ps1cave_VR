@@ -19,6 +19,12 @@ public class DungeonNPC : MonoBehaviour
     [Tooltip("Título da caixa de diálogo quando o NPC não tem nome definido.")]
     [SerializeField] private string defaultTitle = "???";
 
+    [Header("Conversa ao interagir")]
+    [Tooltip("Se marcado, o Ollama (ou a lista de frases) responde já na primeira interação, " +
+             "usando a fala do jogador acima. A \"Ajuda especial\" continua aparecendo normalmente.")]
+    [SerializeField] private bool falarAoInteragir = false;
+    public bool FalarAoInteragir => falarAoInteragir;
+
     [Header("Ajuda especial (Ollama)")]
     [Tooltip("Quantas interações até aparecer a opção \"Ajuda especial\".")]
     [Min(1)] public int interactionsForSpecialHelp = 3;
@@ -30,6 +36,25 @@ public class DungeonNPC : MonoBehaviour
 
     [Tooltip("Mensagem mostrada enquanto o Ollama gera a resposta.")]
     [SerializeField] private string thinkingMessage = "Hmm... deixe-me pensar...";
+
+    public enum FonteDaResposta
+    {
+        DicaDoJogo,      // comportamento original: dica da etapa atual (GameHintContext)
+        FrasesFixas,     // mostra uma das frases abaixo exatamente como escrita (sem Ollama)
+        FrasesVariadas   // escolhe uma das frases abaixo e o Ollama a reescreve com a voz do NPC
+    }
+
+    public enum OrdemDasFrases { Aleatoria, EmSequencia }
+
+    [Header("Frases do NPC")]
+    [Tooltip("DicaDoJogo: usa a dica da etapa do jogo.\n" +
+             "FrasesFixas: mostra uma das frases da lista, sem chamar o Ollama.\n" +
+             "FrasesVariadas: escolhe uma frase da lista e o Ollama a diz com outras palavras.")]
+    [SerializeField] private FonteDaResposta fonteDaResposta = FonteDaResposta.DicaDoJogo;
+    [Tooltip("Aleatoria: sorteia (sem repetir a anterior). EmSequencia: segue a ordem da lista e recomeça no fim.")]
+    [SerializeField] private OrdemDasFrases ordemDasFrases = OrdemDasFrases.Aleatoria;
+    [TextArea(2, 4)]
+    [SerializeField] private List<string> frases = new List<string>();
 
     [Header("Prompt dinâmico")]
     [Tooltip("ReescreverDica: o jogo escolhe a dica da etapa atual e o Ollama só a diz com a voz do NPC (mais confiável).\n" +
@@ -49,12 +74,16 @@ public class DungeonNPC : MonoBehaviour
     public string SystemPrompt => systemPrompt;
     public string PlayerGreeting => playerGreeting;
     public int InteractionCount => interactionCount;
+    public bool IsThinking => isThinking;
 
     private bool isThinking = false;
     private int interactionCount = 0;
     private int specialHelpCount = 0;                       // quantas ajudas especiais já deu nesta etapa
     private string specialHelpStageId;
     private readonly List<string> previousAnswers = new List<string>();
+    private int lastPhraseIndex = -1;
+
+    private bool UsaFrases => fonteDaResposta != FonteDaResposta.DicaDoJogo && PhraseCount() > 0;
 
     /// <summary>
     /// Conta uma conversa com o NPC. Retorna true quando a opção "Ajuda especial" deve aparecer.
@@ -68,16 +97,29 @@ public class DungeonNPC : MonoBehaviour
     /// <summary>Chamado ao selecionar "Ajuda especial": pede a resposta ao Ollama.</summary>
     public void RequestSpecialHelp(string title)
     {
+        Ask(specialHelpRequest, title);
+    }
+
+    /// <summary>Conversa normal (interação com o NPC): envia a fala do jogador ao Ollama.</summary>
+    public void Converse(string title)
+    {
+        Ask(playerGreeting, title);
+    }
+
+    private void Ask(string playerInput, string title)
+    {
         if (isThinking)
             return;
 
-        if (DialogueManager.Instance != null && !string.IsNullOrWhiteSpace(thinkingMessage))
+        // Frase fixa: resposta imediata, sem mensagem de "pensando"
+        bool respostaImediata = UsaFrases && fonteDaResposta == FonteDaResposta.FrasesFixas;
+        if (!respostaImediata && DialogueManager.Instance != null && !string.IsNullOrWhiteSpace(thinkingMessage))
         {
             string dialogTitle = string.IsNullOrWhiteSpace(title) ? defaultTitle : title;
             DialogueManager.Instance.ShowMessage(dialogTitle, thinkingMessage);
         }
 
-        TalkToNPC(specialHelpRequest, title);
+        TalkToNPC(playerInput, title);
     }
 
     private void Awake()
@@ -88,6 +130,12 @@ public class DungeonNPC : MonoBehaviour
 
     public async void TalkToNPC(string playerInput, string title = null)
     {
+        if (UsaFrases)
+        {
+            await SayPhrase(title);
+            return;
+        }
+
         if (ollamaManager == null)
         {
             Debug.LogError($"[DungeonNPC] '{name}' sem OllamaManager.", this);
@@ -160,6 +208,96 @@ public class DungeonNPC : MonoBehaviour
         {
             string dialogTitle = string.IsNullOrWhiteSpace(title) ? defaultTitle : title;
             DialogueManager.Instance.ShowMessage(dialogTitle, npcResponse);
+        }
+    }
+
+    // ------------------------------------------------------------------ frases
+
+    private int PhraseCount()
+    {
+        if (frases == null) return 0;
+        int n = 0;
+        foreach (string f in frases)
+            if (!string.IsNullOrWhiteSpace(f)) n++;
+        return n;
+    }
+
+    private string PickPhrase()
+    {
+        var validas = new List<int>();
+        for (int i = 0; i < frases.Count; i++)
+            if (!string.IsNullOrWhiteSpace(frases[i])) validas.Add(i);
+        if (validas.Count == 0) return null;
+
+        int escolhido;
+        if (ordemDasFrases == OrdemDasFrases.EmSequencia)
+        {
+            // Próxima frase válida depois da última dita (volta ao início no fim da lista)
+            escolhido = validas[0];
+            foreach (int i in validas)
+                if (i > lastPhraseIndex) { escolhido = i; break; }
+        }
+        else
+        {
+            // Sorteio sem repetir a frase anterior (quando há mais de uma)
+            if (validas.Count > 1) validas.Remove(lastPhraseIndex);
+            escolhido = validas[Random.Range(0, validas.Count)];
+        }
+
+        lastPhraseIndex = escolhido;
+        return frases[escolhido].Trim();
+    }
+
+    private async System.Threading.Tasks.Task SayPhrase(string title)
+    {
+        if (isThinking)
+            return;
+
+        string frase = PickPhrase();
+        if (string.IsNullOrEmpty(frase))
+            return;
+
+        string resposta = frase;
+        if (fonteDaResposta == FonteDaResposta.FrasesVariadas && ollamaManager != null)
+        {
+            string persona = GameHintContext.ShortPersona(systemPrompt, maxPersonaChars);
+            var sb = new StringBuilder();
+            if (!string.IsNullOrWhiteSpace(persona)) sb.AppendLine(persona);
+            sb.AppendLine("Tarefa: dizer a frase recebida ao jogador com outras palavras, como fala sua.");
+            sb.Append("Regras: português do Brasil; 1 ou 2 frases; no máximo ").Append(maxPalavras)
+              .Append(" palavras; mantenha exatamente o sentido e todos os nomes da frase; não acrescente informações; ")
+              .AppendLine("sem saudação, aspas, listas ou markdown.");
+            string system = sb.ToString();
+            string user = "Frase: " + frase;
+
+            if (logPrompts)
+                Debug.Log($"[DungeonNPC] '{name}' SYSTEM:\n{system}\n\nUSER:\n{user}", this);
+
+            isThinking = true;
+            string gerada;
+            try
+            {
+                gerada = await ollamaManager.SendPromptAsync(system, user);
+            }
+            finally
+            {
+                isThinking = false;
+            }
+
+            gerada = GameHintContext.CleanResponse(gerada, 2, maxCaracteres);
+            if (logPrompts)
+                Debug.Log($"[DungeonNPC] '{name}' RESPOSTA: {gerada}", this);
+
+            // Ollama fora do ar ou resposta inválida: usa a frase original
+            if (!string.IsNullOrEmpty(gerada))
+                resposta = gerada;
+        }
+
+        Debug.Log($"NPC: {resposta}");
+        if (DialogueManager.Instance != null)
+        {
+            string dialogTitle = string.IsNullOrWhiteSpace(title) ? defaultTitle : title;
+            DialogueManager.Instance.ShowMessage(dialogTitle, resposta);
         }
     }
 

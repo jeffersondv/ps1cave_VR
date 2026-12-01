@@ -24,7 +24,7 @@ public class SpecialHelpOption : MonoBehaviour
     public static bool IsGazed => Instance != null && Instance.visible && Instance.gazed;
 
     [Header("Texto")]
-    public string label = "Ajuda especial";
+    public string label = "Ajuda";
 
     [Header("Posição (relativa à câmera, em direção ao NPC)")]
     public float distance = 0.9f;
@@ -71,6 +71,10 @@ public class SpecialHelpOption : MonoBehaviour
             new GameObject("SpecialHelpOption").AddComponent<SpecialHelpOption>();
         Instance.ShowInternal(npc, title, playerTransform);
     }
+
+    /// <summary>Verdadeiro enquanto a opção está visível para o NPC indicado.</summary>
+    public static bool IsShowingFor(DungeonNPC npc) =>
+        npc != null && Instance != null && Instance.visible && Instance.targetNpc == npc;
 
     public static void HideOption()
     {
